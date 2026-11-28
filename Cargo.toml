@@ -1,0 +1,22 @@
+[package]
+name = "pinky"
+version = "0.1.0"
+edition = "2021"
+description = "Local Inkling inference server for Pi"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+inkling = { path = "../erisinky" }
+libc = "0.2"
+objc2-metal = "0.3"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["net", "rt", "sync"] }
+tokio-stream = "0.1"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 1
