@@ -33,6 +33,7 @@ pub const USAGE: &str = "usage: pinky serve-pi --model GGUF [--port 8910] [--con
 
 const SAMPLE_TOP_K: usize = 64;
 const RETRIEVAL_TOP_K_PAGES: usize = 128;
+const CLIENT_DISCONNECTED: &str = "client disconnected";
 
 struct Options {
     model: String,
@@ -260,7 +261,7 @@ impl Job {
     fn send(&self, event: Event) -> Result<(), String> {
         self.events
             .send(Ok(event))
-            .map_err(|_| "client disconnected".into())
+            .map_err(|_| CLIENT_DISCONNECTED.into())
     }
 
     fn json(&self, body: Value) -> Result<(), String> {
@@ -290,7 +291,7 @@ impl Job {
 
     fn check_connected(&self) -> Result<(), String> {
         if self.events.is_closed() {
-            Err("client disconnected".into())
+            Err(CLIENT_DISCONNECTED.into())
         } else {
             Ok(())
         }
@@ -527,6 +528,9 @@ fn run_worker(
         let queue_ms = job.queued.elapsed().as_millis();
         let started = Instant::now();
         let saved = job.affinity.as_ref().and_then(|key| retained.remove(key));
+        let recoverable = saved.as_ref().is_some_and(|state| {
+            state.matches(&job.prompt.tokens) && state.committed.len() < job.prompt.tokens.len()
+        });
         let required_pages =
             (job.prompt.tokens.len() + job.prompt.max_new).div_ceil(pool.cfg.page_toks);
         let page_budget = pool.cfg.hot_full_pages.min(pool.cfg.sum_pool_pages);
@@ -554,6 +558,17 @@ fn run_worker(
             pending: None,
             last_turn: job.turn,
         });
+        let recovery = if recoverable {
+            match pool.checkpoint_session(&state.session) {
+                Ok(checkpoint) => Some((checkpoint, state.committed.clone(), state.pending, state.last_turn)),
+                Err(error) => {
+                    eprintln!("pi turn={} checkpoint_failed={error}", job.turn);
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let result = run_turn(
             engine,
             &mut pool,
@@ -586,7 +601,27 @@ fn run_worker(
                 );
                 let _ = job.json(json!({"error": {"type": "server_error", "message": error}}));
                 let _ = job.send(Event::default().data("[DONE]"));
-                false
+                if error == CLIENT_DISCONNECTED {
+                    if let Some((checkpoint, committed, pending, last_turn)) = recovery {
+                        match pool.rollback_session(&mut state.session, checkpoint) {
+                            Ok(()) => {
+                                state.committed = committed;
+                                state.pending = pending;
+                                state.last_turn = last_turn;
+                                eprintln!("pi turn={} cache_restored=interrupted", job.turn);
+                                true
+                            }
+                            Err(reason) => {
+                                eprintln!("pi turn={} cache_restore_failed={reason}", job.turn);
+                                false
+                            }
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
             }
         };
         if keep {

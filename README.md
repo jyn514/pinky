@@ -38,6 +38,10 @@ Add this provider to Pi's `models.json` and select `inkling/inkling-2-mini`.
 
 Pi runs tools. Pinky retains inference state for requests with session affinity
 and caches cartridges for complete `read` results in `.pi-ikv/` by default.
+Before advancing a retained session, Pinky saves its mutable state to the pool's
+temporary swap file. If the client disconnects, Pinky restores that state when
+its pool resources are still intact, so the next request can reuse its exact
+token prefix. A changed transcript or failed checkpoint or restore causes replay.
 Use `--cache-dir PATH` to choose a directory or `--no-ikv` to disable cartridges.
 Raw sparse prefill processes up to 256 input tokens per GPU chunk.
 The example's `maxTokens` value is a Pi output cap; reaching it ends a reply with
